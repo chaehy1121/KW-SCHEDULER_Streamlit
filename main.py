@@ -226,6 +226,41 @@ def load_course_names():
     except Exception:
         return ["객체지향프로그래밍", "데이터베이스", "컴퓨터그래픽스", "이산수학", "운영체제", "컴퓨터네트워크"]
 
+@st.cache_data
+def load_course_isugubun_map():
+    current_dir = os.getcwd()
+    catalog_path = os.path.join(current_dir, "data", "output", "courses_2026_1.json").replace("\\", "/")
+    isu_map = {}
+    try:
+        with open(catalog_path, 'r', encoding='utf-8') as f:
+            courses = json.load(f)
+            for c in courses:
+                code = c.get('학정번호', '')
+                if code:
+                    isu_map[code] = c.get('이수구분', '')
+    except Exception:
+        pass
+    return isu_map
+
+import random
+
+def get_9_liberals(libs, seed_val="default"):
+    if not libs:
+        return []
+    
+    rng = random.Random(str(seed_val))
+    
+    unique_libs = []
+    seen_names = set()
+    for lib in libs:
+        cname = lib.get('courseName', lib.get('과목명', ''))
+        if cname not in seen_names:
+            seen_names.add(cname)
+            unique_libs.append(lib)
+            
+    rng.shuffle(unique_libs)
+    return unique_libs[:9]
+
 # --- 4-3. Phase 3: 메인 시간표 및 추천 화면 ---
 def show_main_schedule_page():
     topbar_col, btn_col = st.columns([8, 2])
@@ -266,13 +301,13 @@ def show_main_schedule_page():
         with st.expander("조건 설정", expanded=True):
             min_credit = st.slider("최소 학점", 9, 21, 12)
             max_credit = st.slider("최대 학점", 9, 21, 19)
-            avoid_1st = st.checkbox("1교시 기피 (First Period Constraint)", value=True)
-            day_off = st.selectbox("희망 공강 요일 (Day Off Constraint)", ["없음", "월", "화", "수", "목", "금"])
+            avoid_1st = st.checkbox("1교시 기피", value=True)
+            day_off = st.selectbox("희망 공강 요일", ["없음", "월", "화", "수", "목", "금"])
             
             all_courses = load_course_names()
             must_courses = st.multiselect("필수 포함 과목", all_courses, default=["객체지향프로그래밍"] if "객체지향프로그래밍" in all_courses else [])
 
-            st.markdown("##### 기피 시간대 (Empty Slot Constraint)")
+            st.markdown("##### 기피 시간대 ")
             empty_slot_options = []
             days_ko = ["월", "화", "수", "목", "금", "토"]
             for day in days_ko:
@@ -314,27 +349,24 @@ def show_main_schedule_page():
             has_double = bool(st.session_state.request_data.get('doubleMajorCode', ''))
             has_minor  = bool(st.session_state.request_data.get('minorCode', ''))
 
+            isu_map = load_course_isugubun_map()
             majors        = []
             double_minors = []
-            liberals      = []
+            all_liberals  = []
 
             for filler in current_filler:
                 cat = filler.get('category', '')
+                courseCode = filler.get('courseCode', '')
+                isu = isu_map.get(courseCode, '')
+
                 if cat == '본전공':
                     if len(majors) < 5:
                         majors.append(filler)
                 elif cat in ('복수전공', '부전공'):
                     if len(double_minors) < 5:
                         double_minors.append(filler)
-                elif cat == '교양':
-                    if len(liberals) < 3:
-                        liberals.append(filler)
-                else:
-                    is_major_flag = filler.get('isMajor', False)
-                    if is_major_flag and len(majors) < 5:
-                        majors.append(filler)
-                    elif not is_major_flag and len(liberals) < 3:
-                        liberals.append(filler)
+                elif isu == '교선':
+                    all_liberals.append(filler)
 
             def render_filler_card(filler):
                 cat  = filler.get('category', '과목')
@@ -373,14 +405,32 @@ def show_main_schedule_page():
                     unsafe_allow_html=True
                 )
 
-            # ▶ 교양 (항상 표시, 최대 3개)
             st.markdown(
                 "<div style='margin-top:15px;font-weight:bold;color:#6C5449;font-size:0.95em;'>"
-                "▶ 교양</div>",
+                "▶ 교양 추천 옵션</div>",
                 unsafe_allow_html=True
             )
-            if liberals:
-                for f in liberals:
+            
+            lib_opt_key = f"lib_opt_{active_sid}"
+            if lib_opt_key not in st.session_state:
+                st.session_state[lib_opt_key] = "옵션 1"
+                
+            selected_opt = st.radio(
+                "교양 조합 선택", 
+                ["옵션 1", "옵션 2", "옵션 3"], 
+                horizontal=True, 
+                key=lib_opt_key,
+                label_visibility="collapsed"
+            )
+            
+            libs_9 = get_9_liberals(all_liberals, active_sid)
+            active_libs = []
+            if libs_9:
+                opt_idx = int(selected_opt.split(" ")[1]) - 1
+                active_libs = libs_9[opt_idx::3]
+
+            if active_libs:
+                for f in active_libs:
                     render_filler_card(f)
             else:
                 st.markdown(
@@ -407,8 +457,35 @@ def show_main_schedule_page():
                         mc = skeleton.get('majorCredit', 0)
                         sc = skeleton.get('satisfiedCount', 0)
                         
+                        opt_key_tab = f"lib_opt_{sid}"
+                        curr_opt = st.session_state.get(opt_key_tab, "옵션 1")
+                        
+                        isu_map_tab = load_course_isugubun_map()
+                        majors_tab = []
+                        libs_tab = []
+                        other_tab = []
+                        for filler in tab_fillers:
+                            cat = filler.get('category', '')
+                            courseCode = filler.get('courseCode', '')
+                            isu = isu_map_tab.get(courseCode, '')
+                            
+                            if cat in ('본전공', '복수전공', '부전공'):
+                                majors_tab.append(filler)
+                            elif isu == '교선':
+                                libs_tab.append(filler)
+                            else:
+                                other_tab.append(filler)
+                                
+                        libs_9_tab = get_9_liberals(libs_tab, sid)
+                        active_libs_tab = []
+                        if libs_9_tab:
+                            opt_idx_tab = int(curr_opt.split(" ")[1]) - 1
+                            active_libs_tab = libs_9_tab[opt_idx_tab::3]
+                                    
+                        reconstructed_fillers = majors_tab + active_libs_tab + other_tab
+
                         # Python에서 Java가 추천해준 tab_fillers를 이용해 max_credit까지 채움
-                        for filler_opt in tab_fillers:
+                        for filler_opt in reconstructed_fillers:
                             course = filler_opt.get('course', {}) if 'course' in filler_opt else filler_opt
                             crd = course.get('credit', course.get('학점', 3))
                             
